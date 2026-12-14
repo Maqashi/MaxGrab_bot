@@ -20,8 +20,9 @@ COPY bot.py .
 # Create writable data dir
 RUN chmod -R 777 /app
 
-# Cap Node.js heap so 512 MB free instances (Render/Koyeb) never OOM
-ENV NODE_OPTIONS="--max-old-space-size=96"
+# Keep a modest heap limit while leaving enough room for YouTube's EJS challenge
+# scripts on VPS instances. A 96 MB cap caused Node to abort with heap OOM.
+ENV NODE_OPTIONS="--max-old-space-size=512"
 ENV PORT=7860
 EXPOSE 7860
 
