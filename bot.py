@@ -506,8 +506,16 @@ def download_media_sync(url: str, mode: str, temp_dir: Path) -> tuple[Path, dict
         ydl_opts["merge_output_format"] = "mp4"
 
     logger.info("Начинаю загрузку: режим=%s, URL=%s", mode, url)
-    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-        info = ydl.extract_info(url, download=True)
+    try:
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            info = ydl.extract_info(url, download=True)
+    except yt_dlp.utils.DownloadError as exc:
+        if mode in ("best", "mp3") or "requested format is not available" not in str(exc).lower():
+            raise
+        logger.warning("Формат до %sp недоступен; повторяю с лучшим доступным форматом", mode)
+        fallback_opts = {**ydl_opts, "format": "bestvideo*+bestaudio/bestvideo*/best"}
+        with yt_dlp.YoutubeDL(fallback_opts) as ydl:
+            info = ydl.extract_info(url, download=True)
 
     files = [
         p for p in temp_dir.iterdir()
