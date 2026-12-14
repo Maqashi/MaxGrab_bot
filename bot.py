@@ -493,12 +493,12 @@ def download_media_sync(url: str, mode: str, temp_dir: Path) -> tuple[Path, dict
         ]
     else:
         if mode == "best":
-            ydl_opts["format"] = "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best"
+            # Prefer MP4 when available, but don't require a specific container:
+            # some YouTube videos expose only WebM or other format combinations.
+            ydl_opts["format"] = "bestvideo*+bestaudio/best"
         else:
-            ydl_opts["format"] = (
-                f"bestvideo[height<={mode}][ext=mp4]+bestaudio[ext=m4a]/"
-                f"bestvideo[height<={mode}]+bestaudio/best[height<={mode}]/best"
-            )
+            # The requested height is a ceiling; allow any available containers.
+            ydl_opts["format"] = f"bestvideo*[height<={mode}]+bestaudio/best[height<={mode}]/best"
         ydl_opts["merge_output_format"] = "mp4"
 
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
