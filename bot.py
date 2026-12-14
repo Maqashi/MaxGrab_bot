@@ -56,6 +56,10 @@ MTPROTO_TG_SIZE_BYTES = 2000 * 1024 * 1024  # 2000 MB (2 GB) MTProto limit
 MTPROTO_ENABLED = bool(API_ID and API_HASH)
 MAX_TG_SIZE_BYTES = MTPROTO_TG_SIZE_BYTES if MTPROTO_ENABLED else STANDARD_TG_SIZE_BYTES
 MAX_LIMIT_LABEL = "2 ГБ" if MTPROTO_ENABLED else "50 МБ"
+try:
+    DOWNLOAD_FRAGMENT_WORKERS = max(1, min(16, int(os.getenv("DOWNLOAD_FRAGMENT_WORKERS", "8"))))
+except ValueError:
+    DOWNLOAD_FRAGMENT_WORKERS = 8
 
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = BASE_DIR / "data" if (BASE_DIR / "data").is_dir() else BASE_DIR
@@ -468,6 +472,14 @@ def download_media_sync(url: str, mode: str, temp_dir: Path) -> tuple[Path, dict
         **_base_ydl_opts(),
         "outtmpl": outtmpl,
         "windowsfilenames": True,
+        # Parallelize HLS/DASH fragments; yt-dlp uses a single stream for
+        # sources that do not expose independently downloadable fragments.
+        "concurrent_fragment_downloads": DOWNLOAD_FRAGMENT_WORKERS,
+        "http_chunk_size": 10 * 1024 * 1024,
+        "retries": 10,
+        "fragment_retries": 10,
+        "file_access_retries": 3,
+        "socket_timeout": 30,
     }
 
     if mode == "mp3":
