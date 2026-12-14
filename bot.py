@@ -495,12 +495,17 @@ def download_media_sync(url: str, mode: str, temp_dir: Path) -> tuple[Path, dict
         if mode == "best":
             # Prefer MP4 when available, but don't require a specific container:
             # some YouTube videos expose only WebM or other format combinations.
-            ydl_opts["format"] = "bestvideo*+bestaudio/best"
+            ydl_opts["format"] = "bestvideo*+bestaudio/bestvideo*/best"
         else:
-            # The requested height is a ceiling; allow any available containers.
-            ydl_opts["format"] = f"bestvideo*[height<={mode}]+bestaudio/best[height<={mode}]/best"
+            # The requested height is a ceiling. Fall back to a single video
+            # stream if YouTube has no separate audio stream at that height.
+            ydl_opts["format"] = (
+                f"bestvideo*[height<={mode}]+bestaudio/"
+                f"best[height<={mode}]/bestvideo*[height<={mode}]/best"
+            )
         ydl_opts["merge_output_format"] = "mp4"
 
+    logger.info("Начинаю загрузку: режим=%s, URL=%s", mode, url)
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
         info = ydl.extract_info(url, download=True)
 
