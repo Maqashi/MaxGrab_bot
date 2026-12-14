@@ -394,8 +394,43 @@ def estimate_sizes(info: dict) -> tuple[Dict[str, float], Dict[str, str]]:
         "480": pick_video_size(480),
         "mp3": mp3_size,
     }
+
+    # YouTube's quality label (e.g. 1080p) can differ from the encoded frame
+    # height for ultrawide videos, so prefer format_note over raw height.
+    quality_formats: dict[int, list[dict]] = {}
+    for fmt in video_formats:
+        note = str(fmt.get("format_note") or "")
+        match = re.search(r"(?<!\d)(\d{3,4})p(?:\d{2})?(?!\d)", note, re.IGNORECASE)
+        quality = int(match.group(1)) if match else int(fmt.get("height") or 0)
+        if quality > 0:
+            quality_formats.setdefault(quality, []).append(fmt)
+
+    for quality, candidates in quality_formats.items():
+        best_video = max(
+            candidates,
+            key=lambda f: (f.get("height") or 0, f.get("tbr") or 0),
+        )
+        video_size = _fmt_size_bytes(best_video, duration)
+        if best_video.get("acodec") in (None, "none"):
+            video_size += best_audio_size
+        raw[str(quality)] = video_size
+
     formatted = {k: format_size(v) for k, v in raw.items()}
     return raw, formatted
+
+
+def available_video_qualities(info: dict) -> list[int]:
+    """Return distinct quality labels present in the extracted video formats."""
+    qualities: set[int] = set()
+    for fmt in info.get("formats") or []:
+        if fmt.get("vcodec") in (None, "none"):
+            continue
+        note = str(fmt.get("format_note") or "")
+        match = re.search(r"(?<!\d)(\d{3,4})p(?:\d{2})?(?!\d)", note, re.IGNORECASE)
+        quality = int(match.group(1)) if match else int(fmt.get("height") or 0)
+        if quality > 0:
+            qualities.add(quality)
+    return sorted(qualities, reverse=True)
 
 
 def build_switch_keyboard(token: str, current_mode: str) -> InlineKeyboardMarkup:
@@ -410,6 +445,7 @@ def build_format_keyboard(
     token: str,
     sizes: Dict[str, str] | None = None,
     raw_sizes: Dict[str, float] | None = None,
+    qualities: list[int] | None = None,
 ) -> InlineKeyboardMarkup:
     s = sizes or {}
     r = raw_sizes or {}
@@ -419,6 +455,19 @@ def build_format_keyboard(
         over = r.get(key, 0) > MAX_TG_SIZE_BYTES
         prefix = "⚠️ " if over else ""
         return f"{prefix}{base} ({sz})" if sz else f"{prefix}{base}"
+
+    if qualities:
+        rows = []
+        buttons = [
+            InlineKeyboardButton(
+                text=lbl(f"🎬 {quality}p", str(quality)),
+                callback_data=f"dl:{token}:{quality}",
+            )
+            for quality in qualities
+        ]
+        rows.extend(buttons[i:i + 2] for i in range(0, len(buttons), 2))
+        rows.append([InlineKeyboardButton(text=lbl("🎵 MP3", "mp3"), callback_data=f"dl:{token}:mp3")])
+        return InlineKeyboardMarkup(inline_keyboard=rows)
 
     return InlineKeyboardMarkup(
         inline_keyboard=[
@@ -463,6 +512,7 @@ def extract_info_sync(url: str) -> dict:
         "extractor": info.get("extractor_key") or info.get("extractor") or "Web",
         "sizes": str_sizes,
         "raw_sizes": raw_sizes,
+        "qualities": available_video_qualities(info),
     }
 
 
@@ -526,9 +576,19 @@ def download_media_sync(url: str, mode: str, temp_dir: Path) -> tuple[Path, dict
     return files[0], info or {}
 
 
-def store_url_entry(url: str, raw_sizes: dict | None = None, sizes: dict | None = None) -> str:
+def store_url_entry(
+    url: str,
+    raw_sizes: dict | None = None,
+    sizes: dict | None = None,
+    qualities: list[int] | None = None,
+) -> str:
     token = uuid.uuid4().hex[:10]
-    url_store[token] = {"url": url, "raw_sizes": raw_sizes or {}, "sizes": sizes or {}}
+    url_store[token] = {
+        "url": url,
+        "raw_sizes": raw_sizes or {},
+        "sizes": sizes or {},
+        "qualities": qualities or [],
+    }
     if len(url_store) > 500:
         url_store.pop(next(iter(url_store)))
     return token
@@ -666,8 +726,10 @@ async def present_url_options(message: Message, url: str) -> None:
         meta = await loop.run_in_executor(executor, extract_info_sync, url)
         raw_sizes = meta.get("raw_sizes") or {}
         str_sizes = meta.get("sizes") or {}
+        qualities = meta.get("qualities") or []
         url_store[token]["raw_sizes"] = raw_sizes
         url_store[token]["sizes"] = str_sizes
+        url_store[token]["qualities"] = qualities
 
         title = html.escape(meta["title"][:120])
         uploader = html.escape(meta["uploader"][:60])
@@ -690,7 +752,7 @@ async def present_url_options(message: Message, url: str) -> None:
             f"🎬 <b>{title}</b>\n"
             f"<i>{details}</i>\n\n"
             "Выбери формат для скачивания:",
-            reply_markup=build_format_keyboard(token, str_sizes, raw_sizes),
+            reply_markup=build_format_keyboard(token, str_sizes, raw_sizes, qualities),
         )
     except Exception as exc:
         logger.warning("extract_info failed for %s: %s", url, exc)
@@ -1111,7 +1173,12 @@ async def handle_download(callback: CallbackQuery, bot: Bot) -> None:
                 f"⚠️ Файл получился слишком большим (<b>{size_mb:.1f} МБ</b>), "
                 f"лимит — {MAX_LIMIT_LABEL}.\n\n"
                 f"Выбери качество пониже (480p) или <b>🎵 Музыка · MP3</b>:",
-                reply_markup=build_format_keyboard(token),
+                reply_markup=build_format_keyboard(
+                    token,
+                    entry.get("sizes"),
+                    entry.get("raw_sizes"),
+                    entry.get("qualities"),
+                ),
             )
             return
 
